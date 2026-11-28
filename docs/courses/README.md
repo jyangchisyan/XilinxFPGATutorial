@@ -52,3 +52,5 @@
 後續課程中，獨立 `blink_counter` 的 testbench 已在主機終端機通過；刻意改錯時在 cycle 3 失敗，還原後再次通過。這項結果只涵蓋小模組，與完整系統模擬分開記錄。新頂層或自訂硬體仍需各自驗證。
 
 硬體規格、原專案建置指令與警告紀錄見 [專案 README](../../README.md)。
+
+延伸實作：[Nexys A7-100T 啟動 RISC-V Debian（三課）](riscv/README.md)。
