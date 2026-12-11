@@ -1,7 +1,13 @@
 # Program the volatile FPGA configuration over JTAG; does not write QSPI flash.
+# Optional: vivado -mode batch -source scripts/program.tcl -tclargs path/to/design.bit
 set root [file normalize [file join [file dirname [info script]] ..]]
 set bit $root/build/system.bit
-if {![file exists $bit]} {error "Missing bitstream: $bit. Build the project first."}
+set bit_args {}
+if {[info exists argv]} {set bit_args $argv}
+if {[llength $bit_args] > 1} {error "Usage: program.tcl ?bitstream.bit?"}
+if {[llength $bit_args] == 1} {set bit [file normalize [lindex $bit_args 0]]}
+if {![file isfile $bit]} {error "Missing bitstream: $bit. Build the project first."}
+puts "FPGA_PROGRAM_FILE=$bit"
 # Diagnose a restricted runtime before launching hw_server. No hardware is touched.
 if {[catch {socket -server {apply {{channel address port} {close $channel}}} -myaddr 127.0.0.1 0} probe]} {
     error "Local TCP sockets are unavailable: $probe. hw_server requires local TCP access. Run this script from a host terminal outside the restricted execution environment."

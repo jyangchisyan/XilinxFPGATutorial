@@ -10,6 +10,8 @@ Nexys A7-100T / Artix-7 (`xc7a100tcsg324-1`)，使用 Vivado / Vitis 2024.2。
 
 VGA 螢幕顯示 Nyan Cat 風格像素圖的獨立映像見 [VGA 驗證](vga/README.md)。
 
+同時顯示 Nyan Cat 畫面與播放循環旋律的映像見 [VGA＋音樂](vga_audio/README.md)。
+
 想用這個專案學 FPGA，可從 [六課學習教材](docs/courses/README.md) 開始；每課各有一份 Markdown，包含概念、原始碼對照、實作與驗收標準。
 
 也可依目前互動上課的節奏，閱讀 [20 個逐步小單元](docs/courses/steps/README.md)，逐題練習位址、計數、時脈、重置、非阻塞賦值與模組接線。

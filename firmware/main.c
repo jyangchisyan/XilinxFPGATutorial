@@ -45,9 +45,9 @@ int main(void)
     test_status = 2;
     for (;;) {
         GPIO_DATA = 1;
-        delay(4000000u);
+        delay(2000000u);
         GPIO_DATA = 0;
-        delay(4000000u);
+        delay(2000000u);
     }
 failed:
     /* Fast double blink indicates a DDR readback mismatch. */

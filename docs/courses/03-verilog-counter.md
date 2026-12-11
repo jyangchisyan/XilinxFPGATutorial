@@ -122,10 +122,25 @@ set_property -dict {PACKAGE_PIN H17 IOSTANDARD LVCMOS33} [get_ports {LED[0]}]
 ```
 
 4. 綜合、實作，檢查時序與 DRC，再產生 bitstream。
-5. 在 Hardware Manager 選取這個獨立專案的 bitstream 下載；原本的 `scripts/program.tcl` 固定使用 `build/system.bit`，不會自動改抓練習產出。
+5. 在 Hardware Manager 選取這個獨立專案的 bitstream 下載；或使用下方指令明確指定練習產出。`scripts/program.tcl` 未指定參數時仍預設使用 `build/system.bit`。
 6. 按下並放開 CPU RESET，讓計數器進入已知的初始狀態，再觀察切換間隔。
 
 預期 LED 約每 0.5 秒切換一次。這次沒有 CPU 執行 `delay()`，是計數器電路依時脈改變狀態。
+
+本次互動課程已提供獨立建置腳本與 XDC。從專案根目錄執行：
+
+```bash
+mkdir -p build
+/tools/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source learning/03/build.tcl -log build/learning_blink_build.log -journal build/learning_blink_build.jou
+```
+
+產出位於 `build/learning/blink_hw/blink_top.bit`。在可存取 USB/JTAG 的主機終端機下載：
+
+```bash
+/tools/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source scripts/program.tcl -log build/learning_blink_program.log -journal build/learning_blink_program.jou -tclargs build/learning/blink_hw/blink_top.bit
+```
+
+下載會將 FPGA 當次設定換成獨立計數器電路，這個版本沒有 MicroBlaze 或 DDR2。若要回到原系統，重新下載 `build/system.bit`。新的頂層上板結果需另外觀察與記錄。
 
 ## 練習與自我檢查
 

@@ -1351,7 +1351,7 @@
       "file": {
         "name": "../../../../build/firmware/app.elf",
         "type": "ELF",
-        "checksum": "1189679659",
+        "checksum": "1197281972",
         "IsVisible": "1",
         "ScopedToRef": "system",
         "ScopedToCell": [
@@ -1365,7 +1365,7 @@
       "file": {
         "name": "../../../../build/firmware/app.elf",
         "type": "ELF",
-        "checksum": "1189679659",
+        "checksum": "1197281972",
         "IsVisible": "1",
         "ScopedToRef": "system",
         "ScopedToCell": [
