@@ -1,6 +1,6 @@
 /build/
 /.Xil/
-/*.jou
+*.jou
 /*.log
 /*.str
 /FPGAGetStartedAgain.runs/
@@ -14,3 +14,7 @@
 **/bd/*/ui/
 __pycache__/
 *.pyc
+/clockInfo.txt
+*.pb
+/FPGAGetStartedAgain.srcs/utils_1/
+/FPGAGetStartedAgain.srcs/sources_1/bd/system/ip/system_mig_7series_0_0/
