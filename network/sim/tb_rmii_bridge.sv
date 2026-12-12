@@ -31,11 +31,8 @@ module tb_rmii_bridge(output reg passed=0);
     reg [7:0] frame[0:71];
     reg [31:0] crc;
     integer i,j;
-    integer tx_count=0, rx_count=0, rx_frames=0;
-    reg rx_started=0, last_dv=0;
-    reg [3:0] previous_nibble=0;
+    integer tx_count=0;
     reg [1:0] expected_dibit;
-    reg [3:0] expected_nibble;
     always @(posedge phy_clk) if (ready && outen) begin
         if (tx_count >= 288) $fatal(1,"TX packet too long");
         expected_dibit = (frame[tx_count/4] >> (2*(tx_count%4))) & 3;
@@ -43,34 +40,45 @@ module tb_rmii_bridge(output reg passed=0);
             $fatal(1,"TX dibit %0d: got %h expected %h",tx_count,outdata,expected_dibit);
         tx_count=tx_count+1;
     end
-    always @(posedge rxclk) begin
-        if (rxdv) begin
-            if (rxer) $fatal(1,"Unexpected MII RX error");
-            if (!rx_started) begin
-                if (previous_nibble==5 && rxnibble==13) begin
-                    rx_started=1; rx_count=0;
-                end
-            end else begin
-                if (rx_count >= 128) $fatal(1,"RX payload too long");
-                expected_nibble=(frame[8+rx_count/2] >> (4*(rx_count%2))) & 15;
-                if (rxnibble !== expected_nibble)
-                    $fatal(1,"RX nibble %0d: got %h expected %h",rx_count,rxnibble,expected_nibble);
-                rx_count=rx_count+1;
+    // RX checks every MII sample while RX_DV is high: exactly 144 nibbles,
+    // the 15-nibble preamble, the SFD, then the 128 frame/FCS nibbles. A spare
+    // sample before the preamble is as much a failure as one after the FCS;
+    // which end it lands on depends on board timing the RTL does not model.
+    // Two checkers sample on opposite MII clock edges, so the result must not
+    // depend on which 50 MHz edge the MAC effectively samples on.
+    integer rx_frames[0:1];
+    integer rx_count[0:1];
+    reg last_dv[0:1];
+    task check_sample(input integer k);
+        reg [3:0] expected;
+        begin
+            if (rxdv) begin
+                if (rxer) $fatal(1,"Unexpected MII RX error");
+                if (rx_count[k] >= 144) $fatal(1,"checker %0d: RX_DV longer than 144 nibbles",k);
+                expected = (frame[rx_count[k]/2] >> (4*(rx_count[k]%2))) & 15;
+                if (rxnibble !== expected)
+                    $fatal(1,"checker %0d: RX nibble %0d got %h expected %h",k,rx_count[k],rxnibble,expected);
+                rx_count[k] = rx_count[k] + 1;
+            end else if (last_dv[k]) begin
+                if (rx_count[k] != 144)
+                    $fatal(1,"checker %0d: RX_DV covered %0d nibbles, expected 144",k,rx_count[k]);
+                rx_frames[k] = rx_frames[k] + 1;
+                rx_count[k] = 0;
             end
-            previous_nibble=rxnibble;
-        end else begin
-            if (last_dv) begin
-                if (!rx_started || rx_count!=128)
-                    $fatal(1,"RX frame incomplete: SFD=%b nibbles=%0d",rx_started,rx_count);
-                rx_frames=rx_frames+1;
-            end
-            rx_started=0; previous_nibble=0;
+            last_dv[k] = rxdv;
         end
-        last_dv=rxdv;
-    end
+    endtask
+    initial for (i=0;i<2;i=i+1) begin rx_frames[i]=0; rx_count[i]=0; last_dv[i]=0; end
+    always @(posedge rxclk) check_sample(0);
+    always @(negedge rxclk) check_sample(1);
+    // Idle dibits sent with CRS_DV high before the preamble, as the LAN8720A does.
+    integer lead=0;
     task send_rmii(input bit toggle_tail);
         integer n;
         begin
+            for(n=0;n<lead;n=n+1) begin
+                @(posedge phy_clk); #10; crsdv=1; rxd=0;
+            end
             for(n=0;n<288;n=n+1) begin
                 @(posedge phy_clk); #10;
                 // LAN8720A can lose carrier before its RX FIFO drains.
@@ -104,19 +112,19 @@ module tb_rmii_bridge(output reg passed=0);
         @(posedge txclk); txen<=0; txd<=0;
         repeat(30) @(posedge txclk);
         if(tx_count!=288) $fatal(1,"TX frame incomplete: dibits=%0d",tx_count);
-        for (j=0;j<2;j=j+1) begin
+        // Two start phases against the MII clock x two carrier tails x four lead lengths.
+        for (j=0;j<16;j=j+1) begin
+            lead = (j/4)%4;
             @(posedge rxclk);
-            send_rmii(j!=0);
-            repeat(100) @(posedge ref_clk);
-            @(posedge rxclk);
-            @(posedge phy_clk);
-            send_rmii(j!=0);
+            if (j%2) @(posedge phy_clk);
+            send_rmii((j/2)%2 != 0);
             repeat(100) @(posedge ref_clk);
         end
-        if(rx_frames!=4) $fatal(1,"Expected four RX frames, got %0d",rx_frames);
+        if (rx_frames[0]!=16 || rx_frames[1]!=16)
+            $fatal(1,"Expected 16 RX frames per checker, got %0d and %0d",rx_frames[0],rx_frames[1]);
         passed=1;
-        $display("PASS: TX serialization and RX frames with both phases and carrier tails");
+        $display("PASS: TX serialization; 16 RX frames x 2 sampling edges (phases, carrier tails, idle leads) with exactly 144 nibbles");
         $finish;
     end
-    initial begin #1200000; $fatal(1,"Simulation timeout"); end
+    initial begin #4000000; $fatal(1,"Simulation timeout"); end
 endmodule

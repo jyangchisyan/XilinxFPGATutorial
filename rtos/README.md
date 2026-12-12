@@ -209,23 +209,47 @@ python3 network/tools/udp_check.py --ip "$BOARD_IP" --count 600 --size 1472
 | 網路流量期間 | LED 每秒剛好 2 次切換；`ddr_fail=0`；`ddr` 由每秒約 14 次降到約 12 次，因為優先權較高的網路 task 會搶佔它 |
 | 最低剩餘堆疊（word） | blink 208、monitor 874、ddr 394、net 775；FreeRTOS heap 剩 26556 bytes |
 
-### 已知問題：RMII 接收有時整段失效
+### 已修正：RMII 接收有時整段失效
 
-並不是每次燒錄或重置都能收到封包。有些次 PHY 能連上 100M 全雙工，TX 也正常，DHCP DISCOVER 照常送出（`NET DIAG` 的 `TX`、`DHCPtx`、`IRQ` 都會增加），但 `RX=0`。
-這時 EthernetLite 的 RSR done 位元始終不會被設起來，代表 MAC 根本沒收到任何訊框。
+修正前，並不是每次燒錄都能收到封包。有些次 PHY 能連上 100M 全雙工，TX 也正常，DHCP DISCOVER 照常送出（`NET DIAG` 的 `TX`、`DHCPtx`、`IRQ` 都會增加），但 `RX=0`，而且整次開機都不會恢復。
+這是 `network/` 共用的 RMII 橋接器的問題，與 FreeRTOS 無關。
 
-這是 `network/` 的 RMII 硬體路徑本身的問題，與 FreeRTOS 無關。2026-12-12 的交叉測試如下：
+**ILA 追查（2026-12-13）。** `scripts/build_rx_ila.tcl` 在 RTOS 映像上放三個 ILA，分別看橋接器（50 MHz）、MAC 的 RX FIFO 寫入端（MII RX clock）、RX 狀態機與 FIFO 讀出端（AXI clock）。`scripts/capture_rx_ila.tcl` 燒錄後等待開機，再擷取一個訊框。成功與失敗的開機各抓到一個主機送出的 64-byte UDP 廣播：
 
-| 映像 | 結果 |
+| | 成功 | 失敗 |
+| --- | --- | --- |
+| 橋接器 `data_valid` 長度（50 MHz 週期） | 289 | 289 |
+| `data_valid` 上升時的 `clk_phase` | 0 | 1 |
+| MAC 取樣到的 nibble | 144 | 145（FCS 後多一個 `0`） |
+| RX 狀態機 | `crcCheck` → `rxDone` | `crcCheck` → `rxAbortRst` |
+
+兩次從 FIFO 讀出的訊框，重新計算 CRC 都正確，FIFO 重置也都正常。失敗只因 RX_DV 多涵蓋一個 nibble，MAC 把它算進 CRC 而丟掉訊框。
+橋接器的 `data_valid` 持續奇數個 50 MHz 週期，25 MHz 的 MII RX clock 依相位會取樣 144 或 145 次。PHY 內部的 nibble 時序與 FPGA 分頻出的 RX clock 之間的相位，在每次開機時隨機決定，之後就固定，所以約一半的開機整段收不到。
+`network/` 先前的修正（`mii_rx_dv` 直接跟隨 `data_valid`）只在那一次上板剛好遇到的相位下有效。
+原本的模擬只檢查 SFD 之後的 128 個 nibble。另一個相位把多出的 nibble 放在前導碼之前，所以模擬也沒有抓到。
+
+完整的追查過程、擷取數據與模擬比較見 [RX_ILA_DEBUG.md](RX_ILA_DEBUG.md)。
+
+**修正。** `third_party/adi_mii_to_rmii/phy_mac_link.v` 讓每個 nibble 帶自己的 valid 位元，和 RXD 走同一條 r1/r2 管線與 `clk_phase` 選擇。RX_DV 恰好涵蓋訊框的 nibble，與相位無關。
+`network/sim/tb_rmii_bridge.sv` 改為檢查 RX_DV 期間的每一個取樣（恰好 144 個）：MII clock 的兩個邊緣都檢查，涵蓋兩種起始相位、兩種 carrier 尾端，以及前導碼前 0～3 個閒置 dibit。舊橋接器在這個測試會失敗（FCS 後多一個 nibble），新橋接器通過。
+
+| 映像 | 收到 DHCP 租約的開機次數 |
 | --- | --- |
-| 裸機 `network.bit` | 3 次中 1 次收不到 |
-| 裸機 `network.elf` 以 `updatemem` 放進 RTOS 硬體 | 3 次中 1 次收不到 |
-| `rtos.bit` | 7 次中 4 次收不到 |
+| 修正前的 `rtos.bit`（2026-12-12） | 7 次中 3 次 |
+| 修正後的 `rtos.bit`（2026-12-13） | 12 次中 12 次；12 次 `RTOS_SELFTEST PASS` |
 
-這個狀態在該次開機中不會自行恢復。遇到時重新燒錄，或按 CPU RESET 後再重試即可。
+修正後的建置結果為 setup +0.964 ns、hold +0.013 ns。第 12 次開機後，ping 10/10、`-i 0.01` 連續 200 筆 0% 遺失，兩組 `udp_check.py` 都 `PASS`。
+`network/` 的裸機映像使用同一份橋接器，重新建置後就會套用這個修正，但這次沒有重新上板驗證。
 
-可能的方向是 RMII→MII 橋接器在重置後 25 MHz RX 時脈相位的初始化，需要另外以 ILA 追查（見 `network/scripts/build_rx_ila.tcl`）。
-在問題修好之前，不能把單次 `NET_READY` 當成穩定性的證明。
+重做 ILA 擷取：
+
+```bash
+/tools/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source rtos/scripts/build_rx_ila.tcl -log build/rtos/rx_ila/build.log -journal build/rtos/rx_ila/build.jou
+/tools/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source rtos/scripts/capture_rx_ila.tcl -log build/rtos/rx_ila/boot1.log -journal build/rtos/rx_ila/boot1.jou -tclargs boot1
+python3 rtos/tools/ila_summary.py build/rtos/rx_ila boot1
+```
+
+`build_rx_ila.tcl` 需要目前的 `synth_1` 結果（先跑過 `build_hw.tcl`），輸出在 `build/rtos/rx_ila/`。`capture_rx_ila.tcl` 加上第二個參數 `keep` 時不重新燒錄，直接擷取目前正在執行的映像。
 
 驗收標準：
 
@@ -233,7 +257,7 @@ python3 network/tools/udp_check.py --ip "$BOARD_IP" --count 600 --size 1472
 2. 第 10 秒出現 `RTOS_SELFTEST PASS`。代表 `ddr` 不停占用 CPU 的期間，`blink` 在 10 秒內切換了 20 次（容許 ±1），而且 DDR2 沒有讀回錯誤。
 3. `uart_check.py` 拿板上的 tick 和主機時鐘比對，誤差在 ±1% 以內。這可確認 tick 真的是 1 ms，不只是板子自己說 1 ms。
 4. `stack_free` 的數值始終大於 0；若堆疊用盡，會改印 `RTOS_FATAL: stack overflow` 並停止。
-5. 出現 `NET_READY`，`ping` 有回應，兩組 `udp_check.py` 都印出 `PASS`。若卡在 `RX=0`，見上面的已知問題。
+5. 出現 `NET_READY`，`ping` 有回應，兩組 `udp_check.py` 都印出 `PASS`。若卡在 `RX=0`，先確認橋接器包含上面的修正，再用 ILA 擷取。
 
 `net_stage` 的值：1 表示等待 PHY link，2 表示等待 DHCP，3 表示可以使用，`dead` 表示網路初始化失敗（其他 task 繼續執行）。
 沒有 DHCP 時每 30 秒會提醒一次，不會自動退回固定 IP。
@@ -243,7 +267,7 @@ python3 network/tools/udp_check.py --ip "$BOARD_IP" --count 600 --size 1472
 - `NET DIAG`：`TX`／`TXerr` 是交給 MAC 驅動的發送次數與錯誤數；`RX` 是送進 lwIP 的訊框數；`DHCPtx`／`DHCPrx` 是 UDP 68→67 與 67→68 的封包數；`IRQ` 是 MAC 中斷次數。
 - `MAC DIAG`：EthernetLite 的 GIER、TSR、RSR，以及 INTC 的 ISR、IER、MER。
 
-如果 `TX` 和 `IRQ` 一直增加而 `RX=0`，就是上面的 RMII 接收問題。
+如果 `TX` 和 `IRQ` 一直增加而 `RX=0`，代表 MAC 沒有接受任何訊框，可用上面的 ILA 腳本看 RX 狀態機停在哪裡。
 
 網路加入前的 RTOS 版本也已於 2026-12-12 上板通過：`RTOS_SELFTEST PASS`，tick 誤差 −0.09%，堆疊最低剩餘量為 blink 208、monitor 898、ddr 394 word。
 

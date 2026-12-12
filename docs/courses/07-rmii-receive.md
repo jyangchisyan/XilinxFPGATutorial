@@ -13,11 +13,11 @@ RJ45 → LAN8720A → RMII CRS_DV/RXD → RMII→MII 橋接器
      → MII RX_DV/RXD → EthernetLite → 中斷 → lwIP
 ```
 
-在 [橋接器 RTL](../../third_party/adi_mii_to_rmii/phy_mac_link.v) 尋找 `mii_rx_dv`。修正前，frame-valid 的下降緣延後了一個 50 MHz 週期；MAC 的 25 MHz RX clock 因此可能多取樣一個 nibble。現在 `mii_rx_dv` 直接跟隨 `data_valid`。
+在 [橋接器 RTL](../../third_party/adi_mii_to_rmii/phy_mac_link.v) 尋找 `mii_rx_dv` 與 `nibble_dv_w`。frame-valid 狀態 `data_valid` 持續奇數個 50 MHz 週期（64-byte 訊框為 289），25 MHz 的 MII RX clock 會依相位取樣 144 或 145 次。這個相位整次開機固定，所以第一次修正（讓 `mii_rx_dv` 直接跟隨 `data_valid`）只在一半的開機有效。現在每個 nibble 帶自己的 valid 位元，和 RXD 走同一條 r1/r2 管線，RX_DV 恰好涵蓋訊框的 nibble，與相位無關。完整追查見 [RX ILA 追查紀錄](../../rtos/RX_ILA_DEBUG.md)。
 
 ## 動手檢查
 
-1. 先讀 [RX_DV 上板驗證紀錄](../../network/RX_DV_FIX.md)，找出修正前 `145` 與修正後 `144` 個 MAC 取樣的差別。
+1. 先讀 [RX_DV 上板驗證紀錄](../../network/RX_DV_FIX.md)，找出 `145` 與 `144` 個 MAC 取樣的差別，以及為何第一次修正後仍會整次開機收不到封包。
 2. 在 [ILA 建置腳本](../../network/scripts/build_rx_ila.tcl) 找出 bridge 與 MAC 各自使用的取樣時脈。
 3. 比較 UART 的 `RX DIAG`：`doneIRQ` 是 MAC RX done 中斷數，`callback` 是接收 callback 次數，`RXiparp` 是送入 lwIP 的 IPv4／ARP 封包數。
 

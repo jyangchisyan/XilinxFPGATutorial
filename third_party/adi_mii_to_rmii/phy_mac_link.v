@@ -70,6 +70,11 @@ module phy_mac_link  #(
   reg     [3:0]     mii_rxd_r0 = 4'b0;
   reg     [3:0]     mii_rxd_r1 = 4'b0;
   reg     [3:0]     mii_rxd_r2 = 4'b0;
+  // Local change: one RX_DV bit per nibble, carried through the same r1/r2
+  // pipeline as the data (see nibble_dv_w below).
+  reg               nibble_dv_r1 = 1'b0;
+  reg               nibble_dv_r2 = 1'b0;
+  wire              nibble_dv_w;
 
   reg               mii_rx_er_r0 = 1'b0;
   reg               mii_rx_er_r1 = 1'b0;
@@ -99,6 +104,8 @@ module phy_mac_link  #(
       mii_rxd_r0 <= 4'b0;
       mii_rxd_r1 <= 4'b0;
       mii_rxd_r2 <= 4'b0;
+      nibble_dv_r1 <= 1'b0;
+      nibble_dv_r2 <= 1'b0;
     end else begin
       if (RATE_10_100) begin
         if (dibit_sample) begin
@@ -114,8 +121,10 @@ module phy_mac_link  #(
         mii_rxd_r0[1:0] <= mii_rxd_r0[3:2];
         if (nibble_valid | sopack_w) begin
           mii_rxd_r1 <= mii_rxd_r0;
+          nibble_dv_r1 <= nibble_dv_w;
         end
         mii_rxd_r2 <= mii_rxd_r1;
+        nibble_dv_r2 <= nibble_dv_r1;
       end
     end
   end
@@ -261,10 +270,20 @@ module phy_mac_link  #(
   assign mii_crs = mii_rx_dv_r0;
   assign mii_rxd = RATE_10_100 ? (mii_rx_dv ? mii_rxd_r1 : 4'b0) : (mii_rx_dv ? (clk_phase_res ? mii_rxd_r1 : mii_rxd_r2) : 4'b0);
   assign mii_rx_clk = mii_rx_clk_10_100_r;
-  // Keep RX_DV aligned to the frame-valid state. Delaying the falling edge
-  // by one 50 MHz reference cycle can make the 25 MHz MAC sample one extra
-  // nibble after the FCS.
-  assign mii_rx_dv = data_valid;
+  // Local change (100 Mb/s): RX_DV must cover exactly the frame's nibbles.
+  // data_valid spans sopack..eopack, an odd number of 50 MHz cycles (289 for a
+  // 64-byte frame), so the free-running 25 MHz MII clock samples it either
+  // 144 or 145 times depending on its phase. On the board one phase put the
+  // extra sample after the FCS and the MAC dropped every frame with a CRC
+  // error for the whole boot. Instead, each nibble loaded into mii_rxd_r1
+  // carries its own valid bit, which follows the data through r1/r2 and the
+  // clk_phase mux, so RX_DV and RXD change on the same edges and last exactly
+  // two reference cycles per nibble. A nibble is valid when it belongs to the
+  // frame and either of its dibits had CRS_DV high (RMII toggles CRS_DV per
+  // nibble once carrier drops before the data ends).
+  assign nibble_dv_w = (sopack_w | data_valid) & (mii_rx_dv_r0 | mii_rx_dv_r1);
+  assign mii_rx_dv = RATE_10_100 ? data_valid :
+                     (clk_phase_res ? nibble_dv_r1 : nibble_dv_r2);
   assign mii_rx_er = mii_rx_er_r2;
   assign num_w = num_r + 1;
   assign reg_count_w = reg_count;

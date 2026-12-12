@@ -18,6 +18,6 @@ try:
     kernel.xsi_get_value(handle, port, value)
     if kernel.xsi_get_status(handle) != 1 or tuple(value) != (1, 0):
         raise SystemExit("FAIL: bridge testbench did not reach its success condition")
-    print("PASS: TX serialization and RX frames with both phases and carrier tails")
+    print("PASS: TX serialization; 16 RX frames x 2 sampling edges with exactly 144 nibbles each")
 finally:
     kernel.xsi_close(handle)
