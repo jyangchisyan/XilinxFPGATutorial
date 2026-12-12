@@ -1,0 +1,260 @@
+# Nexys A7：MicroBlaze＋FreeRTOS＋lwIP 網路
+
+這是原專案的獨立擴充版本。來源在 `rtos/`，產生的 Vivado 專案、BSP、ELF 與 bitstream 放在 `build/rtos/`。
+原本的 MicroBlaze／LED 專案與其他擴充版本不受影響。
+
+## 這一版要驗證什麼
+
+裸機版本的 LED 延遲是 busy loop，CPU 一次只能做一件事。這一版改由 FreeRTOS 排程三個 task，並加上 lwIP 網路堆疊（socket 模式）：
+
+| Task | 優先權 | 行為 |
+| --- | --- | --- |
+| `blink` | 4（最高） | 每 500 ms 以 `vTaskDelayUntil()` 切換 LED[0]，即 1 Hz 閃爍 |
+| `tcpip` | 3 | lwIP 核心 thread：ARP、DHCP、ICMP、UDP 與所有 lwIP timer |
+| `net` | 2 | 協商 PHY，接著以 BSD socket 提供 UDP echo（port 5001） |
+| `rx` | 2 | `xemacif_input_thread`：把 MAC 中斷收進佇列的封包交給 lwIP |
+| `monitor` | 2 | 每秒從 UART 印出狀態與網路計數；第 10 秒判定自我測試結果 |
+| `ddr` | 1（最低） | 不停測試 DDR2 前 1 MiB，**從不主動讓出 CPU** |
+
+重點在 `ddr` task：它是純計算迴圈，永遠不呼叫 `vTaskDelay()`。在裸機的主迴圈裡，這種程式會卡住其他工作。
+這裡 AXI Timer 每 1 ms 送出 tick 中斷，FreeRTOS 在中斷中發現 `blink` 或 `monitor` 到期，就**搶佔**（preempt）`ddr`。
+所以 LED 仍準確 1 Hz 閃爍，UART 也每秒準時輸出。
+
+另外示範兩個 RTOS 物件：
+
+- **Queue**：`ddr` 發現讀回錯誤時，把位址、期望值、實際值放進 queue，由 `monitor` 取出列印。
+- **Mutex**：`ddr`、`monitor` 和 `net` 共用 UART；印字前先取得 mutex，避免兩行文字交錯。
+
+網路部分的重點是**阻塞式 I/O 不再卡住整台機器**。`net` 呼叫 `lwip_recvfrom()` 等封包時只有自己被阻塞，排程器照常執行其他 task。
+在裸機的 `network/` 版本裡，主迴圈必須自己輪詢 MAC、呼叫 ARP／DHCP timer；這裡由 `tcpip` thread 負責。
+MAC 中斷只把封包放進佇列並 give semaphore，協定處理都在 task 中進行。
+網路 task 的優先權都高於 `ddr`，所以封包一到就能搶佔它；`blink` 的優先權最高，網路流量不會影響 LED 時序。
+如果沒有接網路線，`net` 印出訊息後刪除自己，其他 task 和自我測試照常進行。
+
+## 架構
+
+```text
+MicroBlaze ┬→ ILMB/DLMB → 256 KiB 雙埠 BRAM（程式、FreeRTOS 48 KiB heap、啟動堆疊）
+           └→ AXI Interconnect ┬→ MIG → 128 MiB DDR2（ddr 測試區、lwIP 記憶體、UDP 收包槽）
+                              ├→ GPIO → LED[0]
+                              ├→ UARTLite → USB-UART，115200 8N1
+                              ├→ EthernetLite → ADI MII/RMII → LAN8720A → RJ45
+                              ├→ AXI Timer（tick 來源）─┐
+                              └→ AXI INTC ←─ concat ←──┴─ EthernetLite 中斷
+                                    └→ MicroBlaze Interrupt
+```
+
+和原設計的差別只有這些：
+
+- BRAM 從 64 KiB 加大到 256 KiB。
+- 新增 UARTLite、AXI Timer、AXI INTC 與 EthernetLite。
+- 原本 MicroBlaze 的中斷輸入固定接 0，現在改接 INTC。INTC 輸入 0 是 timer，1 是 EthernetLite。
+- LMB 控制器改名為 `instruction_bram_ctrl`／`data_bram_ctrl`。原名稱會和 BSP 產生的 `XPAR_ILMB_CNTLR_*` 巨集衝突。
+
+Ethernet 硬體完全沿用已上板驗證的 `network/` 設計：`network/rtl/net_rmii_bridge.v`、`third_party/adi_mii_to_rmii/`、50 MHz 核心時脈，以及 −45° 的 PHY REF_CLK。
+`constraints/rtos.xdc` 的 Ethernet 段落與 `network/constraints/network.xdc` 相同；修改其中一份時，另一份也要同步修改。
+這份 XDC 引用 OOC 合成後才出現的 IP 內部腳位，所以設為 `PROCESSING_ORDER LATE`，不參與合成。
+細節與時序依據見 [network/README.md](../network/README.md)。
+
+CPU 與周邊仍使用 MIG UI 時脈，約 81.25 MHz，未啟用快取。
+
+| 位址 | 裝置 |
+| --- | --- |
+| `0x00000000–0x0003FFFF` | BRAM，ELF 由 bitstream 初始化 |
+| `0x40000000` | LED GPIO |
+| `0x40600000` | UARTLite |
+| `0x40E00000` | AXI EthernetLite，啟用 MDIO、TX/RX ping-pong buffer |
+| `0x41200000` | AXI INTC |
+| `0x41C00000` | AXI Timer |
+| `0x80000000–0x800FFFFF` | DDR2：`ddr` task 反覆測試的 1 MiB |
+| `0x80100000–0x80FFFFFF` | DDR2：lwIP 的 `.bss`（64 KiB heap、pbuf pool、memp pools），目前約 219 KiB |
+| `0x81000000–0x810FFFFF` | DDR2：512 個 2048-byte UDP 收包槽，循環覆寫 |
+
+收包槽格式和 `network/` 相同：前兩個 32-bit word 是序號與 payload 長度，offset 8 起放 UDP payload。
+`lwip_recvfrom()` 直接把 payload 收進槽內，`lwip_sendto()` 再從同一個槽送回，所以 echo 也會經過 DDR2。
+
+### 記憶體怎麼分
+
+lwIP socket 模式的程式碼約 90 KB，128 KiB BRAM 放不下，因此 BRAM 加大到 256 KiB。
+目前 BRAM 用到約 213 KiB：程式約 152 KiB，FreeRTOS heap 48 KiB，其餘是資料與啟動堆疊。
+lwIP 自己的大陣列共約 219 KiB，BRAM 已經放不下，所以 `lscript.ld` 用 `*liblwip4.a:*(.bss ...)` 規則把它們整批放進 DDR2 的 `.ddr_bss`。
+crt0 只會清除 BRAM 中的 `.bss`，所以 `main()` 第一件事就是把 `__ddr_bss_start`～`__ddr_bss_end` 清零。
+
+task 堆疊和 FreeRTOS heap 刻意留在 BRAM。CPU 沒有快取，每次存取 DDR2 都要經過 AXI 和 MIG，速度比 BRAM 慢很多。
+如果把堆疊放進 DDR2，每次函式呼叫和 context switch 都會變慢；封包緩衝區即使放在 DDR2，影響也小得多。
+
+### FreeRTOS 怎麼接上硬體
+
+BSP 使用 Vitis 2024.2 內附的 `freertos10_xilinx` v1.16（FreeRTOS kernel 10.x 的 Xilinx 移植）。
+
+- **Tick**：`portmicroblaze.c` 用 `XPAR_TMRCTR_0` 設定 AXI Timer 為自動重載、向下計數，並把 `vPortTickISR` 註冊到 INTC。`configTICK_RATE_HZ` 設為 1000。
+- **中斷入口**：`crt0` 的 0x10 中斷向量跳到 FreeRTOS 的 `_interrupt_handler`。它先保存 task context，再交給 INTC driver 分派。
+- **Context switch**：`portYIELD()` 直接呼叫 `VPortYieldASM`，不使用 0x08 軟體例外向量。
+- **EthernetLite 中斷**：lwIP 的 adapter 以 `XIntc_RegisterHandler()` 把 MAC ISR 寫進 INTC driver 的 handler 表；FreeRTOS 分派中斷時用的是同一張表。
+
+BSP 設定在 `scripts/create_bsp.tcl`：tick 1000 Hz、heap 48 KiB、優先權 6 級、最小堆疊 256 word。堆疊溢位檢查用 method 2，並啟用 malloc-failed hook。
+腳本另外在產生的 `FreeRTOSConfig.h` 加入 `INCLUDE_uxTaskGetStackHighWaterMark`，因為 BSP 沒有這個選項，而 `monitor` 要印出各 task 剩餘的堆疊。
+`use_port_optimized_task_selection` 必須關閉。這個最佳化用 `clz` 指令找最高優先權，但 `clz` 只在 MicroBlaze 設定 `C_USE_PCMP_INSTR=1` 時存在，而這顆 CPU 沒有。
+BSP 產生器不會檢查這一點。第一次上板時，排程器因此算錯優先權，開機後立刻出現 `Assert failed in file tasks.c, line 3123`。
+現在腳本會在 CPU 沒有 PCMP 指令時拒絕開啟這個選項，改用 FreeRTOS 的通用 C 版本。
+
+`use_stats_formatting_functions` 刻意關閉：它會連進 newlib 的 `printf`，約 50 KB，BRAM 剩餘空間不夠。
+
+### lwIP 怎麼接上 FreeRTOS
+
+BSP 加入 `lwip220` v1.1，`api_mode=SOCKET_API`（Xilinx 只允許在 `freertos10_xilinx` 上使用）。設定沿用 `network/` 的範圍：
+
+- 啟用 DHCP、UDP；關閉 TCP、IPv6、IP 分片與重組。關閉 TCP 時也必須把 `tcp_queue_ooseq` 設為 0，否則 lwIP 的 `init.c` 會以 `#error` 中止編譯。
+- `socket_mode_thread_prio=2`：BSP 依此把 `DEFAULT_THREAD_PRIO` 設為 2、`TCPIP_THREAD_PRIO` 設為 3。兩者都高於 `ddr`。
+- 和 `network/` 一樣，腳本會刪掉產生的 `CONFIG_LINKSPEED_AUTODETECT`。PHY 由 `net.c` 自己協商，只宣告 100 Mb/s 全雙工，因為 RMII 轉換器固定為 100 Mb/s。
+- `NO_SYS=0` 時，ARP 與 DHCP 的 fine／coarse timer 都由 `tcpip` thread 執行。應用程式不必，也不應自行呼叫 `dhcp_fine_tmr()`，否則會和 tcpip thread 同時操作 lwIP 狀態。
+
+初始化順序（`net.c`）：
+
+1. `net` 用另一個 `XEmacLite` 實例走 MDIO：讀 PHY ID，只宣告 100M 全雙工，等待 link。等待期間用 `vTaskDelay()`，不佔用 CPU。
+2. `lwip_init()`：Xilinx 版本會呼叫 `tcpip_init()`，建立 `tcpip` thread，並等它初始化完成。
+3. `tcpip_callback(interface_setup)`：在 tcpip thread 內執行 `xemac_add()`、`netif_set_up()`、`dhcp_start()`，避免與 lwIP 核心同時存取。
+4. 建立 `rx` thread（`xemacif_input_thread`），然後 `net` 進入 UDP echo 迴圈。
+
+Xilinx adapter 的 `xemac_add()` 有個時間窗：它會先開啟 MAC 中斷，之後才建立收包 semaphore 和佇列。
+如果這段期間剛好收到廣播封包，ISR 會對尚未建立的 semaphore 呼叫 give。
+裸機 `network/` 的做法是等佇列建立後才開啟 INTC 上的 MAC 中斷。這裡則在呼叫 `xemac_add()` 期間，暫時關閉 INTC 的 master enable（`XIntc_MasterDisable()`）。
+
+不能改用 `vTaskSuspendAll()` 或 critical section 包住它，因為 `xemac_add()` 內部的 `mem_malloc()` 會 take lwIP 的 `mem_mutex`。
+第一次上板時就是這樣寫的，結果 PHY link 一建立，就出現 `Assert failed in file queue.c, line 1591`。
+這個 assert 表示在 scheduler 暫停期間呼叫了可能阻塞的 semaphore take。
+關閉 MER 只會擋住送往 CPU 的中斷，排程與 mutex 照常運作。期間到期的 tick 會在重新開啟後補送一次。
+
+## 建置
+
+以下從專案根目錄執行。
+
+```bash
+mkdir -p build
+# 1. 硬體專案與 XSA
+/tools/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source rtos/scripts/create_hw.tcl -log build/rtos_create.log -journal build/rtos_create.jou
+# 2. FreeRTOS BSP 與韌體
+/tools/Xilinx/Vitis/2024.2/bin/xsct -nodisp rtos/scripts/create_bsp.tcl
+PATH=/tools/Xilinx/Vitis/2024.2/gnu/microblaze/lin/bin:$PATH make -C build/rtos/bsp clean all
+make -C rtos/firmware
+# 3. 綜合、實作、嵌入 ELF、時序檢查
+/tools/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source rtos/scripts/build_hw.tcl -log build/rtos_build.log -journal build/rtos_build.jou
+```
+
+`create_hw.tcl` 會刪除並重建 `build/rtos/FPGAGetStartedAgain.srcs`。要修改設計時，請改 `rtos/` 的來源與腳本，不要只改產生出來的目錄。
+
+只修改 `main.c`、`net.c` 時，重新 `make -C rtos/firmware`，再執行下列指令。它會沿用佈線結果，只重新嵌入 ELF：
+
+```bash
+/tools/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source rtos/scripts/finalize_hw.tcl -log build/rtos_finalize.log -journal build/rtos_finalize.jou
+```
+
+成功時 log 會出現 `RTOS_BUILD_PASS: setup=… hold=…`。主要產出：
+
+- `build/rtos/rtos.bit`：含 FreeRTOS ELF 的 bitstream
+- `build/rtos/system.xsa`：含 bitstream 的硬體平台
+- `build/rtos/firmware/rtos.elf`、`rtos.map`、`rtos.dis`
+- `build/rtos/timing_summary.rpt`、`utilization.rpt`、`drc.rpt`、`cdc.rpt`
+- `build/rtos/rmii_rx_setup.rpt`、`rmii_rx_hold.rpt`：RMII RX 取樣窗口，setup 與 hold 要成對閱讀
+
+## 下載與驗收
+
+先接好 USB PROG/JTAG，並把網路線接到有 DHCP 服務、支援 100 Mb/s 的路由器或交換器。
+
+```bash
+/tools/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source scripts/program.tcl -log build/rtos_program.log -journal build/rtos_program.jou -tclargs build/rtos/rtos.bit
+python3 rtos/tools/uart_check.py --port /dev/ttyUSB1 --net
+```
+
+`uart_check.py` 只用 Python 標準函式庫，以唯讀方式開啟 UART。執行後按一次 CPU RESET。
+JTAG 燒錄完成後 CPU 會直接開機，所以只要先啟動 `uart_check.py` 再燒錄，就能收到開機訊息，不必另外按 RESET。
+`--net` 會額外等待 `NET_READY`（最多約 70 秒），並在最後印出 `BOARD_IP=…`。不加 `--net` 時，只檢查 RTOS 自我測試，與網路是否連線無關。
+
+以下是 2026-12-12 上板輸出（節錄）。IP 以你的 UART 實際輸出為準：
+
+```text
+=== FreeRTOS V10.6.1 on MicroBlaze, tick 1000 Hz ===
+tasks: blink(4) tcpip(3) net(2) rx(2) monitor(2) ddr(1); self-test verdict after 10 s
+net: PHY ID=0007:C0F1
+t= 1000 ms led_toggles=2 ddr_passes=14 ddr_fail=0 heap_free=33652 stack_free(words) blink=208 monitor=948 ddr=456 net=931 net_stage=1 udp_rx=0 udp_tx=0 udp_drop=0
+ddr: first full 1 MiB sweep done at tick 1150
+net: PHY LINK 100 Mb/s full duplex
+net: DHCP started; waiting for a lease (no static fallback)
+t= 2000 ms led_toggles=4 ddr_passes=27 ddr_fail=0 heap_free=26556 stack_free(words) blink=208 monitor=894 ddr=394 net=873 net_stage=2 udp_rx=0 udp_tx=0 udp_drop=0
+NET_READY: 192.168.1.113 UDP 5001; RX ring @81000000
+NETMASK: 255.255.255.0 GATEWAY: 192.168.1.1
+…
+RTOS_SELFTEST PASS: blink=ok (delta 0) ddr=ok preemption=ok
+```
+
+取得位址後，在主機上執行：
+
+```bash
+read -rp '輸入 UART 顯示的位址: ' BOARD_IP
+ping -c 4 "$BOARD_IP"
+python3 network/tools/udp_check.py --ip "$BOARD_IP" --count 100 --size 1024
+python3 network/tools/udp_check.py --ip "$BOARD_IP" --count 600 --size 1472
+```
+
+`udp_check.py` 與裸機版共用。第二組測試會跨過 512 個槽的循環邊界。測試期間 monitor 每秒印出的 `udp_rx`／`udp_tx` 應該持續增加，LED 仍然維持 1 Hz。
+
+2026-12-12 實板結果（取得租約的那次開機）：
+
+| 項目 | 結果 |
+| --- | --- |
+| DHCP | 約 3 秒取得 `192.168.1.113/24` |
+| `RTOS_SELFTEST` | PASS，blink delta 0；`uart_check.py` tick 誤差 −0.02% |
+| ping | 10/10，平均 0.56 ms；`-i 0.01` 連續 200 筆 0% 遺失 |
+| `udp_check.py` | 100 × 1024 B 與 600 × 1472 B 都 `PASS`，`udp_rx=700 udp_tx=700 udp_drop=0` |
+| 網路流量期間 | LED 每秒剛好 2 次切換；`ddr_fail=0`；`ddr` 由每秒約 14 次降到約 12 次，因為優先權較高的網路 task 會搶佔它 |
+| 最低剩餘堆疊（word） | blink 208、monitor 874、ddr 394、net 775；FreeRTOS heap 剩 26556 bytes |
+
+### 已知問題：RMII 接收有時整段失效
+
+並不是每次燒錄或重置都能收到封包。有些次 PHY 能連上 100M 全雙工，TX 也正常，DHCP DISCOVER 照常送出（`NET DIAG` 的 `TX`、`DHCPtx`、`IRQ` 都會增加），但 `RX=0`。
+這時 EthernetLite 的 RSR done 位元始終不會被設起來，代表 MAC 根本沒收到任何訊框。
+
+這是 `network/` 的 RMII 硬體路徑本身的問題，與 FreeRTOS 無關。2026-12-12 的交叉測試如下：
+
+| 映像 | 結果 |
+| --- | --- |
+| 裸機 `network.bit` | 3 次中 1 次收不到 |
+| 裸機 `network.elf` 以 `updatemem` 放進 RTOS 硬體 | 3 次中 1 次收不到 |
+| `rtos.bit` | 7 次中 4 次收不到 |
+
+這個狀態在該次開機中不會自行恢復。遇到時重新燒錄，或按 CPU RESET 後再重試即可。
+
+可能的方向是 RMII→MII 橋接器在重置後 25 MHz RX 時脈相位的初始化，需要另外以 ILA 追查（見 `network/scripts/build_rx_ila.tcl`）。
+在問題修好之前，不能把單次 `NET_READY` 當成穩定性的證明。
+
+驗收標準：
+
+1. LED[0] 以 1 Hz 閃爍（亮 0.5 秒、滅 0.5 秒），有網路流量時也一樣。
+2. 第 10 秒出現 `RTOS_SELFTEST PASS`。代表 `ddr` 不停占用 CPU 的期間，`blink` 在 10 秒內切換了 20 次（容許 ±1），而且 DDR2 沒有讀回錯誤。
+3. `uart_check.py` 拿板上的 tick 和主機時鐘比對，誤差在 ±1% 以內。這可確認 tick 真的是 1 ms，不只是板子自己說 1 ms。
+4. `stack_free` 的數值始終大於 0；若堆疊用盡，會改印 `RTOS_FATAL: stack overflow` 並停止。
+5. 出現 `NET_READY`，`ping` 有回應，兩組 `udp_check.py` 都印出 `PASS`。若卡在 `RX=0`，見上面的已知問題。
+
+`net_stage` 的值：1 表示等待 PHY link，2 表示等待 DHCP，3 表示可以使用，`dead` 表示網路初始化失敗（其他 task 繼續執行）。
+沒有 DHCP 時每 30 秒會提醒一次，不會自動退回固定 IP。
+
+等待租約期間，前 30 秒每 5 秒、之後每 30 秒會印出：
+
+- `NET DIAG`：`TX`／`TXerr` 是交給 MAC 驅動的發送次數與錯誤數；`RX` 是送進 lwIP 的訊框數；`DHCPtx`／`DHCPrx` 是 UDP 68→67 與 67→68 的封包數；`IRQ` 是 MAC 中斷次數。
+- `MAC DIAG`：EthernetLite 的 GIER、TSR、RSR，以及 INTC 的 ISR、IER、MER。
+
+如果 `TX` 和 `IRQ` 一直增加而 `RX=0`，就是上面的 RMII 接收問題。
+
+網路加入前的 RTOS 版本也已於 2026-12-12 上板通過：`RTOS_SELFTEST PASS`，tick 誤差 −0.09%，堆疊最低剩餘量為 blink 208、monitor 898、ddr 394 word。
+
+沒有接 UART 時，可透過 JTAG 讀取 ELF 符號 `rtos_status`（1：執行中，2：通過，`0xDEAD`：失敗），以及 `blink_toggles`、`ddr_passes`、`ddr_failures`、`net_stage`、`udp_rx`、`udp_tx`、`udp_dropped`。
+
+排錯時，PHY、link 與 DHCP 的問題請先參考 [network/README.md](../network/README.md) 的排錯表；兩版使用相同的硬體與 MAC 位址 `02:00:00:00:00:10`。
+
+## 可以接著做的練習
+
+- 把 `ddr` 的優先權調到 5，高於所有 task。LED、UART 和網路都會停住，因為 `ddr` 從不讓出 CPU，較低優先權的 task 永遠等不到執行機會（starvation）。
+- 把 `ddr` 調到 3，與 `tcpip` 同級。網路仍然會動，但 ping 延遲會明顯變長，因為同級 task 要靠時間片輪流執行。
+- 在 `ddr` 迴圈尾端加 `taskYIELD()` 或 `vTaskDelay(1)`，觀察 `ddr_passes` 增加速度的變化。
+- 將 UARTLite 的中斷也接到 INTC，用 queue 實作非阻塞的 UART 接收 task。
+- 在 BSP 開啟 `lwip_tcp`，用 `lwip_accept()` 為每個連線建立一個 task，做一個 TCP echo server。
