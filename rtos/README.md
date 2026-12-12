@@ -239,7 +239,7 @@ python3 network/tools/udp_check.py --ip "$BOARD_IP" --count 600 --size 1472
 | 修正後的 `rtos.bit`（2026-12-13） | 12 次中 12 次；12 次 `RTOS_SELFTEST PASS` |
 
 修正後的建置結果為 setup +0.964 ns、hold +0.013 ns。第 12 次開機後，ping 10/10、`-i 0.01` 連續 200 筆 0% 遺失，兩組 `udp_check.py` 都 `PASS`。
-`network/` 的裸機映像使用同一份橋接器，重新建置後就會套用這個修正，但這次沒有重新上板驗證。
+`network/` 的裸機映像使用同一份橋接器。重新建置後（setup +1.239 ns、hold +0.034 ns），12 次開機都取得租約（修正前 3 次中 1 次失敗），ping 與兩組 `udp_check.py` 都通過。
 
 重做 ILA 擷取：
 

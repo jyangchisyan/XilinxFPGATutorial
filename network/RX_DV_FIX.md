@@ -61,4 +61,4 @@ PASS: 100 packets x 1024 bytes echoed exactly through DDR2
 
 RTOS 版在 7 次開機中有 4 次整段 `RX=0`；裸機 `network.bit` 也在 3 次中失敗 1 次。用 ILA 比對成功與失敗的開機後發現：`data_valid` 一律持續 289 個 50 MHz 週期（奇數）。25 MHz 的 MII RX clock 依開機時決定的相位取樣 144 或 145 次。上面記錄的那次上板剛好是好的相位。原本的模擬只檢查 SFD 之後的 nibble，壞的相位在模擬中把多出的 nibble 放在前導碼之前，所以沒有被抓到。
 
-現在 `phy_mac_link.v` 讓每個 nibble 帶自己的 valid 位元，與 RXD 一起經過 r1/r2 管線與 `clk_phase` 選擇。`tb_rmii_bridge.sv` 改為在 MII clock 的兩個邊緣檢查 RX_DV 期間的每一個取樣。修正後 RTOS 映像 12 次開機都取得 DHCP 租約。ILA 數據、模擬比較與重做方法見 [rtos/RX_ILA_DEBUG.md](../rtos/RX_ILA_DEBUG.md)。
+現在 `phy_mac_link.v` 讓每個 nibble 帶自己的 valid 位元，與 RXD 一起經過 r1/r2 管線與 `clk_phase` 選擇。`tb_rmii_bridge.sv` 改為在 MII clock 的兩個邊緣檢查 RX_DV 期間的每一個取樣。修正後 RTOS 映像與重新建置的 `network.bit` 各 12 次開機，全部取得 DHCP 租約；`network.bit` 在第 12 次開機上 ping 200 筆 0% 遺失，兩組 `udp_check.py` 都 `PASS`。ILA 數據、模擬比較與重做方法見 [rtos/RX_ILA_DEBUG.md](../rtos/RX_ILA_DEBUG.md)。

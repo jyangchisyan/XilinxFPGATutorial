@@ -154,7 +154,14 @@ RX_DV 和 RXD 在同一個邊緣改變，每個 nibble 恰好維持兩個 ref_cl
 - `ping` 10/10，平均 0.566 ms；`ping -i 0.01` 連續 200 筆 0% 遺失。
 - `udp_check.py` 100 × 1024 B 與 600 × 1472 B 都 `PASS`。
 
-`network/` 的裸機映像使用同一份橋接器，重新建置後就會套用修正，但尚未重新上板驗證。
+`network/` 的裸機映像使用同一份橋接器，以 `network/scripts/build_hw.tcl` 與 `check_hw.tcl` 重新建置：setup +1.239 ns、hold +0.034 ns，網表含有 `nibble_dv_r1_reg`、`nibble_dv_r2_reg`。
+
+| 映像 | 取得 DHCP 租約 |
+| --- | --- |
+| 修正前 `network.bit`（2026-12-12） | 3 次中 2 次 |
+| 修正後 `network.bit`（2026-12-13） | 12 次中 12 次；每次 `RXiparp` 都大於 0 |
+
+在第 12 次開機上：`ping` 10/10，平均 0.275 ms；`ping -i 0.01` 連續 200 筆 0% 遺失；`udp_check.py` 100 × 1024 B 與 600 × 1472 B 都 `PASS`。
 
 ## 重做擷取
 
