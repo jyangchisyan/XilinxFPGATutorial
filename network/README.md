@@ -117,24 +117,27 @@ XSCT 在 2024.2 已標示 deprecated，未來工具版本需另行驗證。`-nod
 這是 JTAG 下載到 FPGA 的流程；未寫入 QSPI Flash，斷電後需要重新下載。
 
 開啟對應 USB-UART，設定 **115200、8N1、無流量控制**，按一次 CPU RESET。
-下列為啟用 DHCP 時的輸出範例：
+下列是 2026-12-13 的實板輸出（節錄，預設設定 `NET_USE_DHCP=1`、`NET_PHY_LOOPBACK_TEST=0`）：
 
 ```text
 Nexys A7: MicroBlaze + DDR2 + RMII/lwIP
 DDR PASS: address probes + 1 MiB pattern test
-PHY ID=0007:c0f?
-PHY LOOPBACK: testing MAC/RMII/PHY digital path
-PHY LOOPBACK unicast: PASS submitted=1 received=64 other=0 BMCR=6100
-PHY LOOPBACK broadcast: PASS submitted=1 received=64 other=0 BMCR=6100
+PHY ID=0007:C0F1
+PHY LOOPBACK: skipped for RX comparison
 PHY LINK: 100 Mb/s full duplex
 DHCP: waiting for a lease; no static fallback
-READY: 192.168.1.123 UDP 5001; RX ring @81000000
+MDIO DIAG: ms=1650 BMCR=1100 BMSR=782D/782D link=1/1 AN=1 HCD=6 SYMERR=0 RXiparp=0
+RX DIAG: IRQ=1 doneIRQ=0 callback=0 RXiparp=0 RSR=00000008/00000000 IER=00000003
+READY: 192.168.1.113 UDP 5001; RX ring @81000000
 NETMASK: 255.255.255.0 GATEWAY: 192.168.1.1
+MDIO DIAG: ms=6650 BMCR=1100 BMSR=782D/782D link=1/1 AN=1 HCD=6 SYMERR=0 RXiparp=8
+RX DIAG: IRQ=17 doneIRQ=13 callback=13 RXiparp=8 RSR=00000008/00000000 IER=00000003
 ```
 
-`c0f?` 的最後一個十六進位數字是 PHY revision；程式會忽略該 revision nibble 進行識別。
-上面的兩行 PASS 是測試通過時的預期範例，尚非本機已取得的實板結果。若失敗會印出 FAIL 或 configuration failed，然後仍嘗試恢復正常協商並繼續 DHCP 診斷。
-上面的 IP、遮罩與 gateway 是範例；請以你的 UART 實際輸出為準。續租後 IP 改變時會再印出新位址。
+`C0F1` 的最後一個十六進位數字是 PHY revision；程式會忽略該 revision nibble 進行識別。
+`MDIO DIAG` 與 `RX DIAG` 每 5 秒印一次。`RXiparp` 與 `doneIRQ` 持續增加，代表 MAC 確實在接收訊框；若 `IRQ` 增加而 `doneIRQ=0`，見 [RX ILA 追查紀錄](../rtos/RX_ILA_DEBUG.md)。
+把 `NET_PHY_LOOPBACK_TEST` 設為 `1` 時，開機會先做 PHY 數位回送測試，印出 `PHY LOOPBACK unicast:`／`broadcast:` 的 PASS 或 FAIL；失敗時仍會嘗試恢復正常協商並繼續 DHCP。
+IP、遮罩與 gateway 以你的 UART 實際輸出為準。續租後 IP 改變時會再印出新位址。
 READY 後 LED[0] 每秒切換一次，作為主迴圈 heartbeat；它不代表每一個網路封包都已成功。
 
 沒有線路或無法協商 100M 全雙工時，程式會印出失敗訊息並停止。接好線後按 CPU RESET 重新啟動。
@@ -154,6 +157,19 @@ python3 network/tools/udp_check.py --ip "$BOARD_IP" --count 600 --size 1472
 成功時會列印 `PASS: ... echoed exactly through DDR2`；這必須由真實封包回覆支持，不能只用編譯成功代替。
 
 若要暫時改回固定 IP，將 `network/firmware/net_config.h` 的 `NET_USE_DHCP` 改為 `0`，重新編譯韌體、執行 `finalize_hw.tcl` 並下載。
+
+### 實板驗收結果（2026-12-13）
+
+使用含 RX_DV 修正的橋接器重新建置的 `network.bit`（`build_hw.tcl` 與 `check_hw.tcl` 都通過，setup +1.239 ns、hold +0.034 ns）。
+
+| 項目 | 結果 |
+| --- | --- |
+| 重複燒錄 | 12 次開機都印出 `READY: 192.168.1.113`，每次 `RXiparp` 都大於 0（修正前的 `network.bit` 3 次中 1 次 `RX=0`） |
+| DDR2、PHY | 每次 `DDR PASS`；`PHY ID=0007:C0F1`，100 Mb/s 全雙工，`SYMERR=0` |
+| ping | 10/10，平均 0.275 ms；`ping -i 0.01` 連續 200 筆 0% 遺失 |
+| `udp_check.py` | 100 × 1024 B 與 600 × 1472 B 都 `PASS` |
+
+ping 與 UDP 在第 12 次開機上執行。尚未測試的項目：DHCP 續租、實體斷線後恢復、長時間連續運作。修正的原因與 ILA 數據見 [RX ILA 追查紀錄](../rtos/RX_ILA_DEBUG.md)。
 
 ## 排錯與驗證範圍
 
@@ -209,8 +225,9 @@ source network/scripts/arm_rx_ila.tcl
 bash network/sim/run.sh
 ```
 
-測試以 EthernetLite 相同的 MII 上升緣輸出方式檢查 TX dibit 序列，並以兩種相對於 25 MHz 時脈的起始相位檢查 RX payload／FCS 序列。ODDR 使用理想時脈轉送模型，這不是含板級延遲或實體 MAC 的模擬。log 位於 `build/network/rmii_sim/`。
-透過 Vivado XSI 執行 testbench，在兩種起始相位分別檢查連續及尾端交替的 CRS_DV。腳本檢查模擬狀態及所有比對完成後設定的 passed 訊號。
+測試以 EthernetLite 相同的 MII 上升緣輸出方式檢查 TX dibit 序列。RX 方向送出 16 個訊框：兩種相對於 25 MHz 時脈的起始相位、連續或尾端交替的 CRS_DV、前導碼前 0～3 個閒置 dibit（LAN8720A 會先送 `00`）。
+兩個檢查器分別在 MII RX clock 的上升與下降緣取樣，RX_DV 期間的每一個取樣都要符合：恰好 144 個 nibble，依序是前導碼、SFD、訊框與 FCS。多出一個 nibble，無論在前導碼之前或 FCS 之後都算失敗。修正前的橋接器會在這裡失敗。
+ODDR 使用理想時脈轉送模型，這不是含板級延遲或實體 MAC 的模擬。透過 Vivado XSI 執行，log 位於 `build/network/rmii_sim/`。腳本檢查模擬狀態及所有比對完成後設定的 passed 訊號。
 
 可透過 JTAG 檢查 `network_stage`、`ddr_failed_addr`、`udp_rx`、`udp_tx`、`udp_dropped`。
 stage 1 為 DDR 測試，2 為 IRQ／PHY，3 為 lwIP 初始化／等待 DHCP，4 為 IP 可用的主迴圈；失敗時高位加入 `0xDEAD0000`。
