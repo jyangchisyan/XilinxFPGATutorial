@@ -170,7 +170,7 @@ python3 rtos/tools/uart_check.py --port /dev/ttyUSB1 --net
 JTAG 燒錄完成後 CPU 會直接開機，所以只要先啟動 `uart_check.py` 再燒錄，就能收到開機訊息，不必另外按 RESET。
 `--net` 會額外等待 `NET_READY`（最多約 70 秒），並在最後印出 `BOARD_IP=…`。不加 `--net` 時，只檢查 RTOS 自我測試，與網路是否連線無關。
 
-以下是 2026-12-12 上板輸出（節錄）。IP 以你的 UART 實際輸出為準：
+以下是 2026-12-13 上板輸出（節錄）。IP 以你的 UART 實際輸出為準：
 
 ```text
 === FreeRTOS V10.6.1 on MicroBlaze, tick 1000 Hz ===
@@ -198,16 +198,21 @@ python3 network/tools/udp_check.py --ip "$BOARD_IP" --count 600 --size 1472
 
 `udp_check.py` 與裸機版共用。第二組測試會跨過 512 個槽的循環邊界。測試期間 monitor 每秒印出的 `udp_rx`／`udp_tx` 應該持續增加，LED 仍然維持 1 Hz。
 
-2026-12-12 實板結果（取得租約的那次開機）：
+2026-12-13 完整驗收結果。使用的是含 RX_DV 修正的 `rtos.bit`（01:02 建置）：先啟動 `uart_check.py --port /dev/ttyUSB1 --net`，再以 JTAG 燒錄，從開機訊息開始完整擷取：
 
 | 項目 | 結果 |
 | --- | --- |
-| DHCP | 約 3 秒取得 `192.168.1.113/24` |
-| `RTOS_SELFTEST` | PASS，blink delta 0；`uart_check.py` tick 誤差 −0.02% |
-| ping | 10/10，平均 0.56 ms；`-i 0.01` 連續 200 筆 0% 遺失 |
-| `udp_check.py` | 100 × 1024 B 與 600 × 1472 B 都 `PASS`，`udp_rx=700 udp_tx=700 udp_drop=0` |
-| 網路流量期間 | LED 每秒剛好 2 次切換；`ddr_fail=0`；`ddr` 由每秒約 14 次降到約 12 次，因為優先權較高的網路 task 會搶佔它 |
-| 最低剩餘堆疊（word） | blink 208、monitor 874、ddr 394、net 775；FreeRTOS heap 剩 26556 bytes |
+| PHY | `PHY ID=0007:C0F1`，100 Mb/s 全雙工 |
+| DHCP | 開機約 3 秒取得 `192.168.1.113/24`，gateway `192.168.1.1` |
+| `RTOS_SELFTEST` | PASS：blink delta 0、ddr ok、preemption ok |
+| tick 與主機時鐘 | 板上 9.000 s 對主機 9.008 s（−0.09%，標準為 ±1%） |
+| `uart_check.py --net` | `PASS`，結束碼 0，印出 `BOARD_IP=192.168.1.113` |
+| ping | 10/10，平均 0.573 ms；`-i 0.01` 連續 200 筆 0% 遺失 |
+| `udp_check.py` | 100 × 1024 B 與 600 × 1472 B 都 `PASS`；之後 monitor 顯示 `udp_rx=700 udp_tx=700 udp_drop=0` |
+| 網路流量期間 | `ddr_fail=0`；LED 每秒剛好 2 次切換（36 秒時 `led_toggles=72`） |
+| 最低剩餘堆疊（word） | blink 208、monitor 871、ddr 394、net 775；FreeRTOS heap 剩 26556 bytes |
+
+本節後面「驗收標準」的 5 項全部符合。12 次重複燒錄的租約統計見下一節。
 
 ### 已修正：RMII 接收有時整段失效
 
