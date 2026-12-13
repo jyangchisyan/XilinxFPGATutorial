@@ -11,6 +11,9 @@
  *
  * net.c adds lwIP in socket mode (tcpip thread 3, net and rx threads 2):
  * DHCP, ping and a UDP echo on port 5001, running alongside the tasks above.
+ *
+ * panel.c adds the board panel (panel and temp, priority 2): switches and
+ * buttons on a GPIO interrupt, the 7-segment display and the ADT7420 sensor.
  */
 #include <stdint.h>
 #include <string.h>
@@ -22,6 +25,7 @@
 #include "xil_printf.h"
 #include "xparameters.h"
 #include "net.h"
+#include "panel.h"
 
 #define LED_DATA_REG      XPAR_AXI_GPIO_0_BASEADDR
 #define DDR_BASE          0x80000000u
@@ -49,7 +53,7 @@ volatile uint32_t ddr_failures;
 
 static QueueHandle_t failure_queue;
 SemaphoreHandle_t uart_mutex;
-static TaskHandle_t blink_handle, monitor_handle, ddr_handle, net_handle;
+static TaskHandle_t blink_handle, monitor_handle, ddr_handle, net_handle, panel_handle, temp_handle;
 
 static void halt(const char *reason)
 {
@@ -133,8 +137,8 @@ static void monitor_task(void *unused)
         }
         const uint32_t elapsed_ms = (uint32_t)((xTaskGetTickCount() - start) * portTICK_PERIOD_MS);
         xil_printf("t=%5u ms led_toggles=%u ddr_passes=%u ddr_fail=%u heap_free=%u "
-                   "stack_free(words) blink=%u monitor=%u ddr=%u net=%u "
-                   "net_stage=%x udp_rx=%u udp_tx=%u udp_drop=%u\r\n",
+                   "stack_free(words) blink=%u monitor=%u ddr=%u net=%u panel=%u temp=%u "
+                   "net_stage=%x udp_rx=%u udp_tx=%u udp_drop=%u",
                    elapsed_ms, blink_toggles - start_toggles, ddr_passes, ddr_failures,
                    (unsigned)xPortGetFreeHeapSize(),
                    (unsigned)uxTaskGetStackHighWaterMark(blink_handle),
@@ -142,7 +146,10 @@ static void monitor_task(void *unused)
                    (unsigned)uxTaskGetStackHighWaterMark(ddr_handle),
                    /* net deletes itself if the link never comes up. */
                    net_stage == NET_STAGE_FAILED ? 0u : (unsigned)uxTaskGetStackHighWaterMark(net_handle),
+                   panel_stack_free(), temp_stack_free(),
                    (unsigned)net_stage, udp_rx, udp_tx, udp_dropped);
+        panel_print_status();
+        xil_printf("\r\n");
         net_report(seconds);
         if (seconds == SELFTEST_SECONDS) {
             /* blink runs on 500 ms deadlines: exactly two toggles per second, +/-1 at the edges. */
@@ -186,10 +193,11 @@ int main(void)
         xTaskCreate(blink_task, "blink", configMINIMAL_STACK_SIZE, NULL, 4, &blink_handle) != pdPASS ||
         xTaskCreate(monitor_task, "monitor", configMINIMAL_STACK_SIZE * 4, NULL, 2, &monitor_handle) != pdPASS ||
         xTaskCreate(ddr_task, "ddr", configMINIMAL_STACK_SIZE * 2, NULL, 1, &ddr_handle) != pdPASS ||
-        net_start(2, &net_handle) != pdPASS) {
+        net_start(2, &net_handle) != pdPASS ||
+        panel_start(2, &panel_handle, &temp_handle) != pdPASS) {
         halt("cannot create RTOS objects");
     }
-    xil_printf("tasks: blink(4) tcpip(3) net(2) rx(2) monitor(2) ddr(1); self-test verdict after %u s\r\n",
+    xil_printf("tasks: blink(4) tcpip(3) net(2) rx(2) monitor(2) panel(2) temp(2) ddr(1); self-test verdict after %u s\r\n",
                SELFTEST_SECONDS);
     vTaskStartScheduler();
     halt("scheduler returned");

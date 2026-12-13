@@ -27,6 +27,7 @@
 #include "netif/xadapter.h"
 #include "netif/xemacliteif.h"
 #include "net.h"
+#include "panel.h"
 
 #if !LWIP_DHCP || !LWIP_SOCKET || NO_SYS
 #error "BSP must be lwIP SOCKET_API with DHCP (rtos/scripts/create_bsp.tcl)"
@@ -149,6 +150,31 @@ static void interface_setup(void *arg)
     xSemaphoreGive(setup->done);
 }
 
+/* Writes "TEMP 25.43 C\n" (or "TEMP none\n") and returns its length. */
+static int temperature_reply(uint8_t *out)
+{
+    static const char none[] = "TEMP none\n";
+    const int32_t centi = temp_centi;
+    if (centi == TEMP_INVALID) {
+        memcpy(out, none, sizeof none - 1);
+        return (int)sizeof none - 1;
+    }
+    uint32_t magnitude = (uint32_t)(centi < 0 ? -centi : centi);
+    char digits[12];
+    int n = 0, length = 0;
+    memcpy(out, "TEMP ", 5);
+    length = 5;
+    if (centi < 0) out[length++] = '-';
+    uint32_t whole = magnitude / 100u;
+    do { digits[n++] = (char)('0' + whole % 10u); whole /= 10u; } while (whole);
+    while (n) out[length++] = (uint8_t)digits[--n];
+    out[length++] = '.';
+    out[length++] = (uint8_t)('0' + (magnitude / 10u) % 10u);
+    out[length++] = (uint8_t)('0' + magnitude % 10u);
+    memcpy(out + length, " C\n", 3);
+    return length + 3;
+}
+
 static void udp_echo(void)
 {
     int sock = lwip_socket(AF_INET, SOCK_DGRAM, 0);
@@ -174,6 +200,8 @@ static void udp_echo(void)
         slot[1] = (uint32_t)length;
         ++udp_rx;
         slot_index = (slot_index + 1u) % NET_RX_SLOT_COUNT;
+        /* The exact 5-byte query "TEMP?" gets the ADT7420 reading; anything else is echoed. */
+        if (length == 5 && memcmp(payload, "TEMP?", 5) == 0) length = temperature_reply(payload);
         /* Echo FROM the DDR2 slot, not from an lwIP buffer. */
         if (lwip_sendto(sock, payload, (size_t)length, 0, (struct sockaddr *)&peer, peer_len) == length) ++udp_tx;
         else ++udp_dropped;
@@ -228,6 +256,11 @@ static void print_ipv4(uint32_t network_order)
     ip4_addr_set_u32(&address, network_order);
     xil_printf("%d.%d.%d.%d", ip4_addr1(&address), ip4_addr2(&address),
                ip4_addr3(&address), ip4_addr4(&address));
+}
+
+uint32_t net_address(void)
+{
+    return net_stage == NET_STAGE_READY ? ip4_addr_get_u32(netif_ip4_addr(&interface)) : 0u;
 }
 
 void net_report(uint32_t seconds)

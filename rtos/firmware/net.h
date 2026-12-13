@@ -34,4 +34,8 @@ BaseType_t net_start(UBaseType_t priority, TaskHandle_t *handle);
  * changes and a reminder while no DHCP lease has been obtained. */
 void net_report(uint32_t seconds);
 
+/* Current IPv4 address in network byte order (first octet in the low byte),
+ * 0 until DHCP binds. A single aligned word read, safe from any task. */
+uint32_t net_address(void);
+
 #endif

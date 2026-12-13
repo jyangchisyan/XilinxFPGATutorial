@@ -6,7 +6,7 @@ set routed $out/hw/rtos.runs/impl_1/system_wrapper_routed.dcp
 set elf $out/firmware/rtos.elf
 set bit $out/hw/rtos.runs/impl_1/system_wrapper.bit
 if {![file exists $routed] || ![file exists $bit]} {error "No implemented design; run build_hw.tcl first"}
-foreach source [concat [glob $root/network/rtl/*.v $root/third_party/adi_mii_to_rmii/*.v] [list $out/FPGAGetStartedAgain.srcs/sources_1/bd/system/system.bd $root/rtos/constraints/rtos.xdc]] {
+foreach source [concat [glob $root/network/rtl/*.v $root/third_party/adi_mii_to_rmii/*.v $root/rtos/rtl/*.v] [list $out/FPGAGetStartedAgain.srcs/sources_1/bd/system/system.bd $root/rtos/constraints/rtos.xdc]] {
     if {[file mtime $source] > [file mtime $routed]} {error "Routed hardware predates $source; rerun build_hw.tcl"}
 }
 if {![file exists $elf]} {error "Compile the RTOS firmware first"}

@@ -15,6 +15,7 @@ set_property SCOPED_TO_CELLS microblaze_0 [get_files $elf]
 update_compile_order -fileset sources_1
 # Module-reference checkpoints can stay current when only their RTL body changes.
 reset_run -quiet system_net_rmii_bridge_0_0_synth_1
+reset_run -quiet system_seg7_scan_0_0_synth_1
 reset_run synth_1
 launch_runs synth_1 -jobs 4
 wait_on_run synth_1
