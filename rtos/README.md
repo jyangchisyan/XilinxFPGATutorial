@@ -214,6 +214,39 @@ python3 network/tools/udp_check.py --ip "$BOARD_IP" --count 600 --size 1472
 
 本節後面「驗收標準」的 5 項全部符合。12 次重複燒錄的租約統計見下一節。
 
+### 長時間穩定性測試
+
+`rtos/tools/soak_test.py` 對已在執行的板子做長時間測試，只用 Python 標準函式庫：
+
+```bash
+python3 rtos/tools/soak_test.py --ip 192.168.1.113 --hours 4
+```
+
+- UART 以唯讀方式全程記錄。工具追蹤每個 task 的最低剩餘堆疊、最低 heap、`ddr_fail`、`udp_drop`、LED 是否剛好 1 Hz、重新開機（板上時間倒退或再次出現開機訊息），以及每一行非 monitor 訊息。
+- 主機每 60 秒 ping 10 次，每 5 分鐘執行一次 `udp_check.py`（100 × 1024 B，每小時一次改為 600 × 1472 B，跨過 512 槽的循環邊界）。
+- 結果寫在 `build/rtos/soak/<開始時間>/`：`uart.log`、`host.log`，以及每 10 分鐘更新一次的 `summary.md`。可以中途用 Ctrl-C 停止，摘要仍會寫出。
+- 最後印出 `SOAK_PASS` 或 `SOAK_FAIL`。PASS 需要：沒有重新開機、`ddr_fail` 與 `udp_drop` 為 0、LED 每秒都正確、ping 沒有遺失、每次 UDP 測試都通過、沒有 `RTOS_FATAL`。
+- 測試期間不要重新燒錄或重置板子，也不要讓其他程式寫入 `/dev/ttyUSB1`。
+
+2026-12-13 結果（`rtos.bit`，含 RX_DV 修正，JTAG 載入）：
+
+| 項目 | 結果 |
+| --- | --- |
+| 時間 | 12:00:50～16:00:51，4.00 小時；結束時板上已運行 14649 秒 |
+| 結論 | `SOAK_PASS` |
+| 重新開機 | 0 次；14401 秒都在 `net_stage=3` |
+| `ddr_fail`／`udp_drop` | 0／0；DDR 測試共完成 202985 輪 |
+| LED | 每一秒都剛好 1 Hz |
+| 最低剩餘 heap | 26556 bytes，4 小時內沒有變化，沒有記憶體洩漏 |
+| 最低剩餘堆疊（word） | blink 208、ddr 394、monitor 871、net 775，與開機後相同 |
+| ping | 240 輪共 2400/2400，無遺失 |
+| `udp_check.py` | 48/48 PASS（44 次 100 × 1024 B、4 次 600 × 1472 B）；板上 `udp_rx=7700 udp_tx=7700` |
+
+觀察到的兩點：
+
+- 14:53:52 有一筆 ping 耗時 201 ms，其餘 2399 筆都在 5 ms 以內，240 輪中有 222 輪的最大值不超過 1 ms。這段時間板上每秒的 monitor 輸出準時、計數正常、沒有任何事件，所以看不出板子端的異常；原因可能在主機、交換器或一次 ARP 重新解析，沒有確認。
+- UART 沒有任何事件訊息。lwIP 在 IP 不變時續租不會印出訊息，所以這次無法判斷 4 小時內是否發生過續租；租約全程都維持，代表續租成功，或租期長於 4 小時。要確認續租，需查路由器的租期或 DHCP 紀錄。
+
 ### 寫入 QSPI Flash（斷電後保留）
 
 上面的 JTAG 下載是揮發性的，斷電就消失。要讓板子上電自動開機，把映像寫進板上的 QSPI Flash（Spansion S25FL128S，16 MiB）：
