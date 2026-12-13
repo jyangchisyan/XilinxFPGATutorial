@@ -148,10 +148,11 @@
 | 開關 | log 看到 `0001`、`0002`、`0004`、`0003`、`0005`、`0007`、`8000`（SW0、SW1、SW2、SW15）；SW0 彈跳時 1 秒內最多 51 個中斷，讀值仍正確 |
 | SW8／SW9（1.8 V bank） | 使用者表示開關都測過，但 log 中沒出現 `0100`／`0200`（有一行擷取被截斷），**未由 log 證實** |
 | 約 11 分鐘後狀態 | ddr_fail 0、udp_drop 0、heap 22252 不變、stack：blink 208、monitor 867、ddr 394、net 767、panel 429、temp 432 |
+| QSPI flash | 新映像（2,291,721 位元組，SPI x4、壓縮）先經 JTAG 驗證（ping 50/50、udp_check 100×1024、`TEMP?`），再 erase／program／verify 成功；從 flash 開機後 DONE=1，ping 50/50、udp_check PASS、`TEMP 31.93 C` |
+| 斷電重開 | 使用者確認拔電再上電後會自己從 flash 開機 |
 
 ## 後續可做
 
 - 用 log 補確認 SW8／SW9。
 - 重跑 4 小時 soak test，確認多了兩個任務與 GPIO 中斷後仍然穩定。
-- 把新的 `rtos.bit` 寫進 QSPI flash（目前 flash 裡還是舊版）。
 - 更新 `rtos/README.md` 的任務列表與驗收表。

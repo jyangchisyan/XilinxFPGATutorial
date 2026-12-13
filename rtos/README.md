@@ -1,4 +1,4 @@
-# Nexys A7：MicroBlaze＋FreeRTOS＋lwIP 網路
+# Nexys A7：MicroBlaze＋FreeRTOS＋lwIP 網路＋板上面板
 
 這是原專案的獨立擴充版本。來源在 `rtos/`，產生的 Vivado 專案、BSP、ELF 與 bitstream 放在 `build/rtos/`。
 原本的 MicroBlaze／LED 專案與其他擴充版本不受影響。
@@ -14,6 +14,8 @@
 | `net` | 2 | 協商 PHY，接著以 BSD socket 提供 UDP echo（port 5001） |
 | `rx` | 2 | `xemacif_input_thread`：把 MAC 中斷收進佇列的封包交給 lwIP |
 | `monitor` | 2 | 每秒從 UART 印出狀態與網路計數；第 10 秒判定自我測試結果 |
+| `panel` | 2 | 由按鈕／開關的 GPIO 中斷喚醒（task notification），去彈跳後更新七段顯示器 |
+| `temp` | 2 | 每秒經 I2C 讀取 ADT7420 溫度感測器 |
 | `ddr` | 1（最低） | 不停測試 DDR2 前 1 MiB，**從不主動讓出 CPU** |
 
 重點在 `ddr` task：它是純計算迴圈，永遠不呼叫 `vTaskDelay()`。在裸機的主迴圈裡，這種程式會卡住其他工作。
@@ -31,16 +33,25 @@ MAC 中斷只把封包放進佇列並 give semaphore，協定處理都在 task �
 網路 task 的優先權都高於 `ddr`，所以封包一到就能搶佔它；`blink` 的優先權最高，網路流量不會影響 LED 時序。
 如果沒有接網路線，`net` 印出訊息後刪除自己，其他 task 和自我測試照常進行。
 
+板上面板（按鈕、開關、八位數七段顯示器、ADT7420 溫度感測器）的設計、除錯過程與驗收細節見 [PANEL.md](PANEL.md)。簡要說明：
+
+- 七段顯示器輪流顯示 IP、溫度、開機時間、開關狀態。BTNR／BTNL 換頁，BTNC 回 IP 頁，BTND 關閉／開啟顯示。
+- 掃描由 `rtl/seg7_scan.v` 硬體完成，CPU 只寫段圖樣。
+- 對 UDP 5001 送出剛好 5 位元組的 `TEMP?`，板子回傳 `TEMP 32.12 C`；其他內容照常 echo。
+
 ## 架構
 
 ```text
 MicroBlaze ┬→ ILMB/DLMB → 256 KiB 雙埠 BRAM（程式、FreeRTOS 48 KiB heap、啟動堆疊）
            └→ AXI Interconnect ┬→ MIG → 128 MiB DDR2（ddr 測試區、lwIP 記憶體、UDP 收包槽）
                               ├→ GPIO → LED[0]
+                              ├→ GPIO（輸入）← SW[15:0]、BTN C/U/L/R/D ─ 中斷 ─┐
+                              ├→ GPIO（輸出）→ seg7_scan.v → AN[7:0]、CA–CG、DP  │
+                              ├→ AXI IIC → ADT7420（I2C 0x4B）                     │
                               ├→ UARTLite → USB-UART，115200 8N1
                               ├→ EthernetLite → ADI MII/RMII → LAN8720A → RJ45
-                              ├→ AXI Timer（tick 來源）─┐
-                              └→ AXI INTC ←─ concat ←──┴─ EthernetLite 中斷
+                              ├→ AXI Timer（tick 來源）─┐                          │
+                              └→ AXI INTC ←─ concat ←──┴─ EthernetLite 中斷 ←──────┘
                                     └→ MicroBlaze Interrupt
 ```
 
@@ -48,7 +59,8 @@ MicroBlaze ┬→ ILMB/DLMB → 256 KiB 雙埠 BRAM（程式、FreeRTOS 48 KiB h
 
 - BRAM 從 64 KiB 加大到 256 KiB。
 - 新增 UARTLite、AXI Timer、AXI INTC 與 EthernetLite。
-- 原本 MicroBlaze 的中斷輸入固定接 0，現在改接 INTC。INTC 輸入 0 是 timer，1 是 EthernetLite。
+- 新增面板用的兩個 AXI GPIO、AXI IIC 與 `rtl/seg7_scan.v`。
+- 原本 MicroBlaze 的中斷輸入固定接 0，現在改接 INTC。INTC 輸入 0 是 timer，1 是 EthernetLite，2 是面板 GPIO。
 - LMB 控制器改名為 `instruction_bram_ctrl`／`data_bram_ctrl`。原名稱會和 BSP 產生的 `XPAR_ILMB_CNTLR_*` 巨集衝突。
 
 Ethernet 硬體完全沿用已上板驗證的 `network/` 設計：`network/rtl/net_rmii_bridge.v`、`third_party/adi_mii_to_rmii/`、50 MHz 核心時脈，以及 −45° 的 PHY REF_CLK。
@@ -62,7 +74,10 @@ CPU 與周邊仍使用 MIG UI 時脈，約 81.25 MHz，未啟用快取。
 | --- | --- |
 | `0x00000000–0x0003FFFF` | BRAM，ELF 由 bitstream 初始化 |
 | `0x40000000` | LED GPIO |
+| `0x40010000` | 面板 GPIO：通道 1 = SW[15:0]，通道 2 = BTN C/U/L/R/D，有中斷 |
+| `0x40020000` | 七段 GPIO：通道 1 = 第 3..0 位，通道 2 = 第 7..4 位，每位 8 bit（a–g、DP） |
 | `0x40600000` | UARTLite |
+| `0x40800000` | AXI IIC，100 kHz，連到 ADT7420 |
 | `0x40E00000` | AXI EthernetLite，啟用 MDIO、TX/RX ping-pong buffer |
 | `0x41200000` | AXI INTC |
 | `0x41C00000` | AXI Timer |
@@ -214,6 +229,26 @@ python3 network/tools/udp_check.py --ip "$BOARD_IP" --count 600 --size 1472
 
 本節後面「驗收標準」的 5 項全部符合。12 次重複燒錄的租約統計見下一節。
 
+加入板上面板後（2026-12-13 晚間建置，setup +0.889 ns、hold +0.019 ns）重新驗收，開機訊息多了：
+
+```text
+tasks: blink(4) tcpip(3) net(2) rx(2) monitor(2) panel(2) temp(2) ddr(1); self-test verdict after 10 s
+panel: ADT7420 ID=CB at I2C 0x4B
+```
+
+monitor 每行尾端也多了 `temp=32.06C temp_err=0/0 sw=0000 btn_presses=0 btn_irqs=0`。
+
+| 項目 | 結果 |
+| --- | --- |
+| `uart_check.py --net` | `PASS`，tick −0.09%，`NET_READY: 192.168.1.113` |
+| ping | 200/200，0% 遺失，平均 0.55 ms |
+| `udp_check.py` | 100 × 1024 B 與 600 × 1472 B 都 `PASS` |
+| `TEMP?` | 回 `TEMP 32.12 C`；其他內容照常 echo |
+| 按鈕、開關、七段顯示器 | 手動測試正常：27 次按壓每次只計一次；SW0、SW1、SW2、SW15 在 log 中可見 |
+| 約 11 分鐘後 | `ddr_fail=0`、`udp_drop=0`；heap 剩 22252 bytes（多兩個 task 前為 26556），panel 429、temp 432 word |
+
+ADT7420 一開始用 BSP 的 `xiic_l.c` 輪詢驅動，先是讀錯暫存器，接著卡死在沒有逾時的迴圈；改為直接操作 AXI IIC 暫存器並加逾時。經過見 [PANEL.md](PANEL.md)。
+
 ### 長時間穩定性測試
 
 `rtos/tools/soak_test.py` 對已在執行的板子做長時間測試，只用 Python 標準函式庫：
@@ -228,7 +263,7 @@ python3 rtos/tools/soak_test.py --ip 192.168.1.113 --hours 4
 - 最後印出 `SOAK_PASS` 或 `SOAK_FAIL`。PASS 需要：沒有重新開機、`ddr_fail` 與 `udp_drop` 為 0、LED 每秒都正確、ping 沒有遺失、每次 UDP 測試都通過、沒有 `RTOS_FATAL`。
 - 測試期間不要重新燒錄或重置板子，也不要讓其他程式寫入 `/dev/ttyUSB1`。
 
-2026-12-13 結果（`rtos.bit`，含 RX_DV 修正，JTAG 載入）：
+2026-12-13 結果（`rtos.bit`，含 RX_DV 修正，JTAG 載入；這是加入板上面板**之前**的版本，面板版尚未跑長時間測試）：
 
 | 項目 | 結果 |
 | --- | --- |
@@ -272,6 +307,17 @@ python3 rtos/tools/soak_test.py --ip 192.168.1.113 --hours 4
 | Flash | `Program/Verify Operation successful` |
 | 從 Flash 重新設定 | `DONE=1`；UART 印出開機訊息、`NET_READY: 192.168.1.113` 與 `RTOS_SELFTEST PASS`，ping 3/3 |
 | 斷電再上電 | 不接 JTAG 下載，板子自行從 Flash 開機。上電 28 秒時 monitor 顯示 `net_stage=3`、`led_toggles=56`、`ddr_fail=0`，ping 3/3 |
+
+之後同日改寫入含板上面板的映像（`rtos_qspi.bit` 2,291,721 bytes）：
+
+| 項目 | 結果 |
+| --- | --- |
+| JTAG 預先驗證 | ping 50/50、`udp_check.py` 100 × 1024 B `PASS`、`TEMP?` 回 `TEMP 32.18 C` |
+| Flash | `Program/Verify Operation successful`；從 Flash 重新設定後 `DONE=1` |
+| 從 Flash 開機後 | ping 50/50、`udp_check.py` `PASS`、`TEMP 31.93 C` |
+| 斷電再上電 | 使用者確認會自行從 Flash 開機 |
+
+當時 UART 被 `picocom` 占用，所以這次改從網路驗證；要跑 `uart_check.py` 前先關掉其他開著 `/dev/ttyUSB1` 的程式。
 
 ### 已修正：RMII 接收有時整段失效
 
@@ -335,7 +381,7 @@ python3 rtos/tools/ila_summary.py build/rtos/rx_ila boot1
 
 網路加入前的 RTOS 版本也已於 2026-12-12 上板通過：`RTOS_SELFTEST PASS`，tick 誤差 −0.09%，堆疊最低剩餘量為 blink 208、monitor 898、ddr 394 word。
 
-沒有接 UART 時，可透過 JTAG 讀取 ELF 符號 `rtos_status`（1：執行中，2：通過，`0xDEAD`：失敗），以及 `blink_toggles`、`ddr_passes`、`ddr_failures`、`net_stage`、`udp_rx`、`udp_tx`、`udp_dropped`。
+沒有接 UART 時，可透過 JTAG 讀取 ELF 符號 `rtos_status`（1：執行中，2：通過，`0xDEAD`：失敗），以及 `blink_toggles`、`ddr_passes`、`ddr_failures`、`net_stage`、`udp_rx`、`udp_tx`、`udp_dropped`、`temp_centi`（溫度 ×100）、`panel_switches`、`panel_presses`、`panel_irqs`。
 
 排錯時，PHY、link 與 DHCP 的問題請先參考 [network/README.md](../network/README.md) 的排錯表；兩版使用相同的硬體與 MAC 位址 `02:00:00:00:00:10`。
 
