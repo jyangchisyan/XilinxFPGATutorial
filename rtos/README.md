@@ -238,8 +238,7 @@ python3 network/tools/udp_check.py --ip "$BOARD_IP" --count 600 --size 1472
 | 映像 | 先以 JTAG 載入 `rtos_qspi.bit` 確認可開機（`NET_READY`、`RTOS_SELFTEST PASS`），再寫入 Flash |
 | Flash | `Program/Verify Operation successful` |
 | 從 Flash 重新設定 | `DONE=1`；UART 印出開機訊息、`NET_READY: 192.168.1.113` 與 `RTOS_SELFTEST PASS`，ping 3/3 |
-
-這裡的「從 Flash 開機」是以 PROGRAM_B 觸發的重新設定，還沒有實際做過斷電再上電的測試。
+| 斷電再上電 | 不接 JTAG 下載，板子自行從 Flash 開機。上電 28 秒時 monitor 顯示 `net_stage=3`、`led_toggles=56`、`ddr_fail=0`，ping 3/3 |
 
 ### 已修正：RMII 接收有時整段失效
 
