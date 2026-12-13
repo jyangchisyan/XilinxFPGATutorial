@@ -214,6 +214,33 @@ python3 network/tools/udp_check.py --ip "$BOARD_IP" --count 600 --size 1472
 
 本節後面「驗收標準」的 5 項全部符合。12 次重複燒錄的租約統計見下一節。
 
+### 寫入 QSPI Flash（斷電後保留）
+
+上面的 JTAG 下載是揮發性的，斷電就消失。要讓板子上電自動開機，把映像寫進板上的 QSPI Flash（Spansion S25FL128S，16 MiB）：
+
+```bash
+/tools/Xilinx/Vivado/2024.2/bin/vivado -mode batch -source rtos/scripts/flash_qspi.tcl -log build/rtos/flash/program.log -journal build/rtos/flash/program.jou
+```
+
+腳本分兩步，也可以用 `-tclargs image` 或 `-tclargs program` 只做其中一步：
+
+1. **image**：開啟已實作的設計（`open_run` 會把 ELF 載入 BRAM），以 SPI x4、33 MHz 設定時脈與壓縮另外寫出 `build/rtos/flash/rtos_qspi.bit`，再用 `write_cfgmem` 產生 `rtos_qspi.mcs`。佈線結果與 `rtos.bit` 相同，`rtos.bit` 與專案的 run 都不會被改動。不加這些設定時，FPGA 會以 x1、約 3 MHz 讀取 3.8 MB 的 bitstream，開機要等約 10 秒；壓縮後只有 2.28 MB。
+2. **program**：先載入 Vivado 的 flash loader，對 Flash 執行抹除、寫入、驗證，再拉一次 PROGRAM_B，讓 FPGA 從 Flash 重新設定。
+
+`impl_1` 不是最新時，腳本會拒絕產生映像。只有檔案時間改變而內容沒變時（例如 git 切換分支），Vivado 也會把 run 標為過期；確認 `git diff` 為空後，才可以用 `set_property NEEDS_REFRESH false` 把 run 標回最新，否則請重新執行 `build_hw.tcl`。
+
+上電時要從 Flash 開機，板子的模式跳線 JP1 必須在 QSPI。若跳線在 JTAG，拉 PROGRAM_B 後 DONE 會維持 0。
+
+2026-12-13 實測結果：
+
+| 項目 | 結果 |
+| --- | --- |
+| 映像 | 先以 JTAG 載入 `rtos_qspi.bit` 確認可開機（`NET_READY`、`RTOS_SELFTEST PASS`），再寫入 Flash |
+| Flash | `Program/Verify Operation successful` |
+| 從 Flash 重新設定 | `DONE=1`；UART 印出開機訊息、`NET_READY: 192.168.1.113` 與 `RTOS_SELFTEST PASS`，ping 3/3 |
+
+這裡的「從 Flash 開機」是以 PROGRAM_B 觸發的重新設定，還沒有實際做過斷電再上電的測試。
+
 ### 已修正：RMII 接收有時整段失效
 
 修正前，並不是每次燒錄都能收到封包。有些次 PHY 能連上 100M 全雙工，TX 也正常，DHCP DISCOVER 照常送出（`NET DIAG` 的 `TX`、`DHCPtx`、`IRQ` 都會增加），但 `RX=0`，而且整次開機都不會恢復。

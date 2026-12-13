@@ -55,7 +55,7 @@ AXI Interconnect 自動處理 CPU 32 bit、MIG 128 bit 及 GPIO AXI Lite 的轉�
 `firmware/start.S`、`linker.ld`、`main.c` 是不依賴 BSP 的最小 bare-metal 韌體。
 連結時使用 `--no-relax`，保留各 exception vector 的固定位址，避免 linker 縮短指令後移動向量。
 ELF 會透過 Vivado 的 processor association 嵌入 BRAM 初始化內容，因此下載 bitstream 後即可開機。
-這裡的開機記憶體是 FPGA BRAM；尚未加入 QSPI Flash 開機或燒錄流程。斷電後仍需由 JTAG 或另行設定的 FPGA configuration source 載入 bitstream。
+這裡的開機記憶體是 FPGA BRAM。這個基礎版只用 JTAG 下載，斷電後需要重新下載。要上電自動開機，需把 bitstream 寫入板上的 QSPI Flash，並把模式跳線 JP1 設在 QSPI；FreeRTOS 版提供了寫入腳本，見 [FreeRTOS＋網路](rtos/README.md) 的「寫入 QSPI Flash（斷電後保留）」。
 
 韌體會破壞性測試 DDR2 開頭的 **4 KiB**，寫入位址相關 pattern 與其反相值並讀回比對：
 
@@ -97,7 +97,7 @@ make -C firmware
 `xc7a100t`，才會下載 `build/system.bit`；下載後從裝置支援的屬性讀回 DONE 狀態。
 若沒有可讀取的 DONE 屬性，會明確顯示「下載命令成功，但獨立 DONE 讀回尚未確認」，不會宣稱已完成讀回。
 這是揮發性的 FPGA 設定，
-不寫入 QSPI Flash。DONE 只表示 FPGA 設定完成，DDR2 功能仍須觀察 LED／JTAG 測試狀態。
+不寫入 QSPI Flash（寫入 Flash 的流程見 `rtos/scripts/flash_qspi.tcl`）。DONE 只表示 FPGA 設定完成，DDR2 功能仍須觀察 LED／JTAG 測試狀態。
 本次受管環境無法建立 hw_server socket（`Operation not permitted`），USB 列舉亦無法初始化，
 因此無法透過此環境直接下載到板子；主機一般終端機的執行結果則見下方紀錄。
 

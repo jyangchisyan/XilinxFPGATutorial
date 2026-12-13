@@ -95,7 +95,7 @@ CPU 是 FPGA 內的軟核心電路；DDR2 記憶體晶片在板上，透過 FPGA
 
 **為什麼重新上電後可能沒有同樣的 LED 行為？**
 
-目前採 JTAG 載入揮發性的 FPGA 設定，尚未建立 QSPI Flash 開機流程。
+這一課用 JTAG 載入 FPGA 設定，它是揮發性的，斷電就消失。上電時 FPGA 依模式跳線 JP1 選擇設定來源：設在 QSPI 時，會從板上的 Flash 讀取 bitstream。把 bitstream 寫進 Flash 的流程見 [FreeRTOS＋網路](../../rtos/README.md) 的「寫入 QSPI Flash（斷電後保留）」與 `rtos/scripts/flash_qspi.tcl`。
 
 **LED 規律閃爍代表整個 128 MiB DDR2 都正常嗎？**
 
